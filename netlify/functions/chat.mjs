@@ -1,21 +1,150 @@
 
-export default async (req) => {
-  if (req.method !== 'POST') return new Response('', { status: 405 });
-  let m;
-  try { m = (await req.json()).messages; } catch { return new Response('', { status: 400 }); }
-  if (!Array.isArray(m) || !m.length || m.length > 9 || JSON.stringify(m).length > 20000)
-    return new Response('', { status: 400 });
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: 'You are Creative Thinking, an AI chat assistant powered by Google Gemini. Reply in the language the user writes in. Keep answers short unless asked for detail.' }] },
-      contents: m.map(x => ({ role: x.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(x.content) }] }))
-    })
+import express from "express";
+import cors from "cors";
+import dotenv from "dotenv";
+import multer from "multer";
+import { GoogleGenerativeAI } from "@google/generative-ai";
+
+dotenv.config();
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json({ limit: "20mb" }));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }
+});
+
+const genAI = new GoogleGenerativeAI(
+  process.env.GEMINI_API_KEY
+);
+
+const model = genAI.getGenerativeModel({
+  model: "gemini-2.5-flash",
+  systemInstruction: `
+You are My AI, an intelligent and helpful assistant.
+Answer accurately, clearly and naturally.
+Support coding, education, mathematics, writing,
+reasoning, explanations and general questions.
+Use Markdown for formatting and code blocks.
+Respond in the language used by the user.
+`
+});
+
+// Health check
+app.get("/", (req, res) => {
+  res.json({
+    status: "online",
+    name: "My AI",
+    message: "AI server is running successfully"
   });
-  if (!r.ok) return new Response('', { status: r.status });
-  const d = await r.json();
-  const text = (d.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
-  return Response.json({ text: text || 'Iska jawab nahi de paya.' });
-};
-export const config = { path: '/api/chat', rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip', 'domain'] } };
+});
+
+// MAIN CHAT API
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { message, messages = [], attachments = [] } = req.body;
+
+    if (!message && !attachments.length) {
+      return res.status(400).json({
+        error: "Please enter a message"
+      });
+    }
+
+    const history = messages
+      .filter(m => ["user", "assistant"].includes(m.role))
+      .slice(-20)
+      .map(m => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: String(m.content || "") }]
+      }));
+
+    // Convert attachments into Gemini-compatible parts
+    const attachmentParts = [];
+
+    for (const file of attachments) {
+      if (!file.data) continue;
+
+      if (file.type?.startsWith("image/")) {
+        const base64 = file.data.split(",").pop();
+
+        attachmentParts.push({
+          inlineData: {
+            data: base64,
+            mimeType: file.type
+          }
+        });
+      } else if (
+        file.type === "text/plain" ||
+        file.type === "text/csv" ||
+        file.type === "application/json"
+      ) {
+        attachmentParts.push({
+          text: `File: ${file.name}\n${file.data}`
+        });
+      } else {
+        attachmentParts.push({
+          text: `File "${file.name}" was uploaded.
+This file format needs document parsing before its contents can be read.`
+        });
+      }
+    }
+
+    const chat = model.startChat({
+      history
+    });
+
+    const result = await chat.sendMessageStream([
+      message || "Please analyze the attached files.",
+      ...attachmentParts
+    ]);
+
+    // Stream response
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    for await (const chunk of result.stream) {
+      if (res.destroyed) break;
+
+      const text = chunk.text();
+
+      if (text) {
+        res.write(
+          `data: ${JSON.stringify({ delta: text })}\n\n`
+        );
+      }
+    }
+
+    if (!res.destroyed) {
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+
+  } catch (error) {
+    console.error("AI ERROR:", error);
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: "AI response failed",
+        details: error.message
+      });
+    } else if (!res.destroyed) {
+      res.write(
+        `data: ${JSON.stringify({
+          error: "Generation failed"
+        })}\n\n`
+      );
+      res.end();
+    }
+  }
+});
+
+// Start server
+app.listen(PORT, () => {
+  console.log(`My AI running on port ${PORT}`);
+});
