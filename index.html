@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Creative Thinking</title>
+<style>
+:root{--bg:#f3f6ff;--fg:#17214a;--card:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121733;--fg:#eef0ff;--card:#1d2449;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+header,footer{padding:12px;display:flex;gap:8px}header{justify-content:space-between}
+#log{flex:1;overflow:auto;padding:12px}
+.m{white-space:pre-wrap;padding:10px 14px;border-radius:14px;margin:8px 0;max-width:85%;width:fit-content;background:var(--card)}
+.u{margin-left:auto;background:#5b3df5;color:#fff}
+textarea{flex:1;font:inherit;border-radius:10px;padding:8px}
+button{font:inherit;padding:8px 16px;border:0;border-radius:10px;background:#ffd23f;color:#17214a}
+</style></head><body>
+<header><b id="title">Creative Thinking</b><button id="set">Nayi chat</button></header>
+<main id="log"></main>
+<footer><textarea id="in" rows="2" placeholder="Yahan likhiye..."></textarea><button id="send">Bhejein</button></footer>
+<small style="text-align:center;padding:0 12px 8px">Ye AI chatbot hai, galti kar sakta hai. Niji jaankari na likhein; sandesh Google ko bheje jaate hain.</small>
+<script>
+const $=id=>document.getElementById(id), hist=[];
+$('set').onclick=()=>location.reload();
+async function send(){
+  const q=$('in').value.trim(); if(!q||$('send').disabled)return;
+  $('in').value='';add(q,'u');hist.push({role:'user',content:q});
+  const out=add('Soch raha hoon...','');$('send').disabled=true;
+  try{
+    const r=await fetch('/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({messages:hist.slice(-9)})});
+    if(!r.ok)throw new Error(r.status===429?'Bahut zyada sandesh. Thodi der baad likhein.':'Jawab nahi aa paya. Dobara koshish karein.');
+    const a=(await r.json()).text;
+    out.textContent=a;hist.push({role:'assistant',content:a});
+  }catch(e){out.textContent='Error: '+e.message;hist.pop()}
+  $('send').disabled=false;out.scrollIntoView();
+}
+$('send').onclick=send;
+$('in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};
+</script></body></html>
